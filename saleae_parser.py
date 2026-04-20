@@ -52,6 +52,27 @@ def _sniff_bit(s: str) -> int:
     return 1 if float(s) >= 0.5 else 0
 
 
+def _coalesce(
+    intervals: list[tuple[float, float]],
+    max_gap_s: float,
+) -> list[tuple[float, float]]:
+    """
+    Merge intervals separated by a gap <= max_gap_s. The logic analyzer
+    sometimes records tiny LOW blips during context switches; these are
+    not real preemptions and should be treated as a single execution.
+    """
+    if not intervals:
+        return []
+    merged = [intervals[0]]
+    for s, e in intervals[1:]:
+        prev_s, prev_e = merged[-1]
+        if s - prev_e <= max_gap_s:
+            merged[-1] = (prev_s, e)
+        else:
+            merged.append((s, e))
+    return merged
+
+
 def parse_saleae_csv(
     path: str | Path,
     channel_map: dict[str, str],
@@ -148,6 +169,18 @@ def parse_saleae_csv(
         for name in col_indices:
             if high_start[name] is not None:
                 intervals[name].append((high_start[name], last_t))
+
+    # Coalesce adjacent intervals separated by a gap smaller than the minimum
+    # real preemption window. The logic analyzer often shows sub-millisecond
+    # LOW blips during context switches (the task pin drops during the brief
+    # moment another task is switched in for the tie-breaker check, then
+    # bounces back). These are not real preemptions - they are artefacts of
+    # the tick ISR. Merge anything separated by less than ~10 ms.
+    _COALESCE_GAP_S = 0.010
+    intervals = {
+        name: _coalesce(ivs, _COALESCE_GAP_S)
+        for name, ivs in intervals.items()
+    }
 
     # Apply trigger alignment: shift everything so trigger_t becomes 0.
     if trigger_idx is not None:

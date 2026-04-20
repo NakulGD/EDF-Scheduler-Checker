@@ -134,10 +134,35 @@ def simulate_edf(
                 deadline_misses.append((job.task.name, now))
 
         # 3. Pick the ready job with the earliest deadline.
+        #    Tie-break: match FreeRTOS's behavior of NOT preempting a running
+        #    task when a newly-released task has an identical deadline. This
+        #    mirrors how vListInsert places equal-valued new items AFTER
+        #    existing ones, so the currently running task stays at list head.
         ready = [j for j in active if j.remaining > 0]
         if ready:
-            ready.sort(key=lambda j: (j.deadline, j.task.name))
-            chosen = ready[0].task.name
+            # Find the minimum deadline.
+            min_deadline = min(j.deadline for j in ready)
+            tied = [j for j in ready if j.deadline == min_deadline]
+
+            if len(tied) == 1:
+                chosen = tied[0].task.name
+            else:
+                # Prefer to keep the currently running task if it's tied.
+                if current_owner is not None and any(
+                    j.task.name == current_owner for j in tied
+                ):
+                    chosen = current_owner
+                else:
+                    # No running task in the tie set - break ties by the
+                    # order tasks were declared in the spec (earlier
+                    # declarations win, approximating "first released").
+                    tied.sort(
+                        key=lambda j: next(
+                            i for i, t in enumerate(tasks)
+                            if t.name == j.task.name
+                        )
+                    )
+                    chosen = tied[0].task.name
         else:
             chosen = None
 
@@ -150,11 +175,12 @@ def simulate_edf(
             current_owner = chosen
             current_start_tick = tick
 
-        # 5. Charge the tick.
-        if ready:
-            ready[0].remaining -= tick_s
-            if ready[0].remaining <= 1e-9:
-                ready[0].remaining = 0.0
+        # 5. Charge the tick to the chosen job.
+        if chosen is not None:
+            chosen_job = next(j for j in ready if j.task.name == chosen)
+            chosen_job.remaining -= tick_s
+            if chosen_job.remaining <= 1e-9:
+                chosen_job.remaining = 0.0
 
     _close_interval(n_ticks)
 
